@@ -18,7 +18,10 @@ class CsvLimits:
     max_field_chars: int = 16_384
 
     def __post_init__(self) -> None:
-        if min(self.max_bytes, self.max_rows, self.max_columns, self.max_cells, self.max_field_chars) < 0:
+        limits = (self.max_bytes, self.max_rows, self.max_columns, self.max_cells, self.max_field_chars)
+        if any(type(limit) is not int for limit in limits):
+            raise ValueError("CSV limits must be integers.")
+        if min(limits) < 0:
             raise ValueError("CSV limits must be nonnegative.")
 
 

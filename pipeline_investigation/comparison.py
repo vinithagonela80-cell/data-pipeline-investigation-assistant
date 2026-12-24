@@ -27,7 +27,10 @@ class PairLimits:
     max_key_examples: int = 20
 
     def __post_init__(self) -> None:
-        if min(self.max_bytes, self.max_cells, self.max_findings, self.max_key_examples) < 0:
+        limits = (self.max_bytes, self.max_cells, self.max_findings, self.max_key_examples)
+        if any(type(limit) is not int for limit in limits):
+            raise ValueError("Pair limits must be integers.")
+        if min(limits) < 0:
             raise ValueError("Pair limits must be nonnegative.")
 
 
@@ -91,6 +94,8 @@ def compare_checkpoints(
     A schema decision applies to this call's inputs and mapping. Retained details
     are bounded independently of aggregate counts and coverage.
     """
+    if not isinstance(confirm_schema, bool):
+        raise ValueError("Schema confirmation must be True or False.")
     left, right = before.summary, after.summary
     removed = tuple(column for column in left.columns if column not in right.columns)
     added = tuple(column for column in right.columns if column not in left.columns)

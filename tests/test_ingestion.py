@@ -121,3 +121,18 @@ def test_checkpoint_repr_omits_source_rows():
     checkpoint = read_checkpoint("Orders", BytesIO(b"id,note\n1,synthetic-private-value\n"))
     assert checkpoint.rows == (("1", "synthetic-private-value"),)
     assert "synthetic-private-value" not in repr(checkpoint)
+
+
+@pytest.mark.parametrize("field", ["max_bytes", "max_rows", "max_columns", "max_cells", "max_field_chars"])
+@pytest.mark.parametrize("value", [True, False, float("nan"), float("inf"), 1.0, 1.5, "1", None])
+def test_csv_limits_reject_nonintegers_in_every_field(field, value):
+    with pytest.raises(ValueError, match="CSV limits must be integers"):
+        CsvLimits(**{field: value})
+
+
+@pytest.mark.parametrize("field", ["max_bytes", "max_rows", "max_columns", "max_cells", "max_field_chars"])
+def test_csv_limit_zero_and_one_are_valid_but_negative_is_rejected(field):
+    assert getattr(CsvLimits(**{field: 0}), field) == 0
+    assert getattr(CsvLimits(**{field: 1}), field) == 1
+    with pytest.raises(ValueError, match="CSV limits must be nonnegative"):
+        CsvLimits(**{field: -1})

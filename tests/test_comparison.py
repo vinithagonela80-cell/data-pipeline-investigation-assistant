@@ -244,3 +244,26 @@ def test_invalid_mapping_does_not_hide_later_duplicate_keys():
     assert result.after_keys.duplicate_key_count == 1
     assert result.after_keys.duplicate_row_count == 2
     assert result.counts is None
+
+
+@pytest.mark.parametrize("field", ["max_bytes", "max_cells", "max_findings", "max_key_examples"])
+@pytest.mark.parametrize("value", [True, False, float("nan"), float("inf"), 1.0, 1.5, "1", None])
+def test_pair_limits_reject_nonintegers_in_every_field(field, value):
+    with pytest.raises(ValueError, match="Pair limits must be integers"):
+        PairLimits(**{field: value})
+
+
+@pytest.mark.parametrize("field", ["max_bytes", "max_cells", "max_findings", "max_key_examples"])
+def test_pair_limit_zero_and_one_are_valid_but_negative_is_rejected(field):
+    assert getattr(PairLimits(**{field: 0}), field) == 0
+    assert getattr(PairLimits(**{field: 1}), field) == 1
+    with pytest.raises(ValueError, match="Pair limits must be nonnegative"):
+        PairLimits(**{field: -1})
+
+
+@pytest.mark.parametrize("confirmation", ["false", "true", 0, 1, None])
+def test_direct_pair_rejects_nonboolean_schema_confirmation(confirmation):
+    before = checkpoint("id,amount\n1,10\n")
+    after = checkpoint("id,amount,zone\n1,11,N\n")
+    with pytest.raises(ValueError, match="Schema confirmation must be True or False"):
+        compare_checkpoints(before, after, "id", confirm_schema=confirmation)
