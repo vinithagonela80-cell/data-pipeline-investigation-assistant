@@ -1,0 +1,7 @@
+order_id,amount,shipping_zone
+0001,10,North
+0003,30,West
+0004,41,East
+0005,50,
+0006,60,South
+0007,70,West
