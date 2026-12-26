@@ -4,6 +4,7 @@ import sqlite3
 
 import streamlit as st
 
+from .guidance_ui import show_guidance
 from .history import CASE_STATUSES, HistoryError
 
 
@@ -182,6 +183,13 @@ def _show_run(run):
         gaps = result["unresolved_record_transitions"]
         if gaps:
             st.warning("Record coverage gaps at adjacent transitions " + ", ".join(map(str, gaps)) + ".")
+
+    if "guidance" in result:
+        show_guidance(result["guidance"], [item["name"] for item in result["checkpoints"]], saved=True)
+    elif result["transitions"]:
+        st.info("Guidance was not retained for this earlier run.")
+    else:
+        st.caption("Transition guidance is unavailable for this blocked input attempt.")
 
     st.dataframe([
         {

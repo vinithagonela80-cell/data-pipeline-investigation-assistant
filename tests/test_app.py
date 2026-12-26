@@ -1,3 +1,5 @@
+from contextlib import closing
+import json
 from pathlib import Path
 import sqlite3
 
@@ -427,3 +429,109 @@ def test_old_case_form_cannot_update_newly_selected_case(test_store):
     assert not app.exception
     assert all(case.status == "Open" and not case.resolution_notes for case in test_store.list_cases())
     assert [item.kind for item in test_store.list_activity(second)] == ["case_created"]
+
+
+def test_demo_context_is_inert_session_only_and_live_indicators_refresh(test_store):
+    app = start()
+    app.radio(key="ui_mode").set_value("Synthetic demo").run()
+    context = lambda: [widget for widget in app.text_area if widget.label == "Optional snippet"]
+    context()[1].set_value("SELECT * FROM a JOIN b ON a.id=b.id -- synthetic-context-marker").run()
+    assert any("Text indicators: Joins" == element.value for element in app.text)
+    app.button(key="ui_submit").click().run()
+    assert not app.exception
+    assert any("Missing keys (earlier checkpoint only): 1." == item.value for item in app.text)
+    case_id = test_store.list_cases()[0].id
+    run, = test_store.list_runs(case_id)
+    saved = test_store.get_run(case_id, run.id)
+    retained = saved.result["guidance"][1]["suggestions"]
+    assert {item["rule"] for item in retained} == {"missing_keys", "additional_keys", "changed_values", "empty_cells"}
+
+    context()[1].set_value("SELECT * FROM a WHERE active = 1").run()
+    assert not app.exception
+    assert any("Text indicators: Filters" == item.value for item in app.text)
+    assert not any("Text indicators: Joins" == item.value for item in app.text)
+    assert test_store.list_runs(case_id) == [run]
+    assert b"synthetic-context-marker" not in test_store.path.read_bytes()
+
+    next(widget for widget in app.multiselect if widget.label == "Default business key").set_value(["shipping_zone"]).run()
+    result_is_hidden(app)
+    assert all(not widget.value for widget in context())
+    assert not any(item.value.startswith("Text indicators:") for item in app.text)
+
+
+def test_legacy_history_opens_without_saved_guidance(test_store):
+    app = start()
+    app.radio(key="ui_mode").set_value("Synthetic demo").run()
+    app.button(key="ui_submit").click().run()
+    case = test_store.list_cases()[0]
+    run, = test_store.list_runs(case.id)
+    legacy = test_store.get_run(case.id, run.id).result
+    legacy.pop("guidance")
+    with closing(sqlite3.connect(test_store.path)) as db, db:
+        db.execute("UPDATE runs SET result_json = ? WHERE id = ?", (json.dumps(legacy), run.id))
+    reopened = start()
+    assert any("Guidance was not retained for this earlier run." == item.value for item in reopened.info)
+    assert any(run.id in item.value for item in reopened.text)
+
+
+def test_saved_guidance_opens_in_history_without_live_results(test_store):
+    app = start()
+    app.radio(key="ui_mode").set_value("Synthetic demo").run()
+    app.button(key="ui_submit").click().run()
+    reopened = start()
+    result_is_hidden(reopened)
+    labels = [item.label for item in reopened.expander]
+    assert labels.index("Saved guidance for transition 2") < labels.index("Saved schemas, settings and masked evidence")
+    panel = next(item for item in reopened.expander if item.label == "Saved guidance for transition 2")
+    assert panel.proto.expanded
+    assert any(item.value == "Missing keys (earlier checkpoint only): 1." for item in reopened.text)
+    assert any(item.value == "Retained changed cells: 1 became empty, 0 became nonempty." for item in reopened.text)
+    case_id = test_store.list_cases()[0].id
+    assert len(test_store.list_runs(case_id)) == 1
+
+
+def test_context_language_change_clears_snippet_without_creating_run(test_store):
+    app = start()
+    app.radio(key="ui_mode").set_value("Synthetic demo").run()
+    first_context = next(item for item in app.text_area if item.label == "Optional snippet")
+    first_context.set_value("SELECT * FROM a JOIN b ON a.id=b.id").run()
+    assert any(item.value == "Text indicators: Joins" for item in app.text)
+    next(item for item in app.selectbox if item.label == "Language").set_value("PySpark").run()
+    assert not app.exception
+    assert not next(item for item in app.text_area if item.label == "Optional snippet").value
+    assert not any(item.value.startswith("Text indicators:") for item in app.text)
+    case_id = test_store.list_cases()[0].id
+    assert test_store.list_runs(case_id) == []
+    assert [event.kind for event in test_store.list_activity(case_id)] == ["case_created"]
+
+
+def test_schema_approval_clears_its_snippet_and_retains_pending_attempt(test_store):
+    app = start()
+    upload(app, [b"id,v\n1,A\n", b"id,v,extra\n1,B,X\n"])
+    choose_key(app)
+    next(item for item in app.text_area if item.label == "Optional snippet").set_value("SELECT * FROM t WHERE active=1").run()
+    app.button(key="ui_submit").click().run()
+    status = app.session_state["ui_result"].transitions[0].comparison.status
+    assert status == ComparisonStatus.AWAITING_CONFIRMATION
+    next(item for item in app.button if item.label == "Approve this comparison").click().run()
+    assert not app.exception
+    assert not next(item for item in app.text_area if item.label == "Optional snippet").value
+    assert not any(item.value.startswith("Text indicators:") for item in app.text)
+    case_id = test_store.list_cases()[0].id
+    app.run()
+    assert [run.status for run in test_store.list_runs(case_id)] == ["incomplete", "awaiting_confirmation"]
+    assert sum(event.kind == "schema_approved" for event in test_store.list_activity(case_id)) == 1
+
+
+def test_context_is_invalidated_when_switching_cases(test_store):
+    first = test_store.list_cases()[0].id
+    second = test_store.create_case("Other synthetic case")
+    app = start()
+    app.selectbox(key="history_case").set_value(first).run()
+    app.radio(key="ui_mode").set_value("Synthetic demo").run()
+    next(item for item in app.text_area if item.label == "Optional snippet").set_value("SELECT * FROM t WHERE active=1").run()
+    app.selectbox(key="history_case").set_value(second).run()
+    assert not app.exception
+    assert all(not item.value for item in app.text_area if item.label == "Optional snippet")
+    assert not any(item.value.startswith("Text indicators:") for item in app.text)
+    assert test_store.list_runs(first) == test_store.list_runs(second) == []

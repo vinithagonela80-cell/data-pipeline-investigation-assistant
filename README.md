@@ -16,6 +16,12 @@ Open [http://127.0.0.1:8501](http://127.0.0.1:8501). Create or select a case in 
 
 In results, each key component has its own column. Quoted text preserves leading zeros and whitespace. Empty value marks an empty CSV field, and Not applicable marks a field that does not apply to that finding.
 
+## Investigation guidance
+
+After running an investigation, open the guidance for an affected transition. Observed counts, possible explanations, and recommended checks appear separately. When record coverage is limited, review the coverage guidance before drawing conclusions. Empty-field change counts describe retained details.
+
+Optional SQL or PySpark snippets accept up to 8,000 characters per transition. The app recognizes common operation tokens as text. It does not run snippets or verify their syntax or behavior. Snippets and indicators are session-only. Changing a snippet's language or approving the associated schema clears that snippet. To reopen previously saved guidance, choose **History and case details**, select a saved run, and look for **Saved investigation guidance** above the saved comparison tables. The first transition with guidance opens by default. Earlier runs display a notice if guidance was not saved.
+
 ## Local history
 
 Choose **History and case details** to reopen or compare saved runs, update the case status, or record resolution notes and corrective actions. Use non-sensitive case names and notes. A run or schema approval saves a new attempt under the active case. For invalid CSVs, use **Record blocked attempt** to preserve the validation message. Use the deletion confirmation to remove a selected run. The activity list keeps its run ID and decision events without retaining the deleted result. Saved run comparison shows differences in recorded settings and coverage. Matching metadata cannot verify equivalent source data. A count marked **Not calculated** was unavailable.
@@ -26,7 +32,7 @@ Streamlit binds to localhost with usage statistics disabled.
 
 ## Development status
 
-CSV ingestion, pairwise and ordered checkpoint comparisons, the Streamlit workflow, and local case and run history are implemented. Downloadable reports and SQL or PySpark context are pending. Parquet, Excel, and multi-user access remain outside the core MVP.
+CSV ingestion, pairwise and ordered checkpoint comparisons, the Streamlit workflow, and local case and run history are implemented. Downloadable reports are pending. Parquet, Excel, and multi-user access remain outside the core MVP.
 
 The approved stack uses Python, Pandas, Streamlit, SQLite, ReportLab, and pytest. The comparison engine is independent of the UI.
 

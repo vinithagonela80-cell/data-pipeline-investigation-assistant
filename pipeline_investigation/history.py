@@ -10,6 +10,8 @@ import re
 import sqlite3
 from uuid import uuid4
 
+from .guidance import for_investigation
+
 
 CASE_STATUSES = ("Open", "In Progress", "Resolved", "Closed")
 MAX_SAVED_FINDINGS = 100
@@ -183,6 +185,7 @@ def _snapshot(result):
             for item in result.checkpoints
         ],
         "transitions": [_snapshot_pair(item) for item in result.transitions],
+        "guidance": [asdict(item) for item in for_investigation(result)],
         "source_to_final": _snapshot_pair(result.source_to_final),
         "transition_status_counts": {key.value: value for key, value in result.transition_status_counts.items()},
         "unresolved_record_transitions": list(result.unresolved_record_transitions),

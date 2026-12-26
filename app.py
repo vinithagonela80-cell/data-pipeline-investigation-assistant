@@ -1,6 +1,6 @@
 """Local Streamlit entry point for checkpoint investigations."""
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 from hashlib import sha256
 from io import BytesIO
 from json import dumps
@@ -9,6 +9,8 @@ from pathlib import Path
 import streamlit as st
 
 from pipeline_investigation import history
+from pipeline_investigation.guidance import CONTEXT_LIMITATION, MAX_CONTEXT_CHARS, code_indicators, for_investigation
+from pipeline_investigation.guidance_ui import show_guidance
 from pipeline_investigation.history_ui import STORAGE_ERRORS, STORAGE_FAILURE, choose_case, show_history
 from pipeline_investigation.investigation import (
     CheckpointInput,
@@ -223,6 +225,30 @@ def display_pair(transition, signature, *, endpoint=False, shared_endpoint=False
         st.warning(f"{result.omitted_findings:,} details omitted. Counts are exact for the compared fields.")
 
 
+def show_code_context(summaries, signature, approvals):
+    st.subheader("Optional SQL or PySpark context")
+    st.caption("Snippets stay in this session. Use synthetic or non-sensitive code and omit credentials.")
+    st.caption("Changing the language or approving a transition's schema clears that transition's snippet.")
+    st.caption(CONTEXT_LIMITATION)
+    namespace = sha256(repr(signature).encode()).hexdigest()
+    for index, (earlier, later) in enumerate(zip(summaries, summaries[1:]), start=1):
+        with st.expander(f"Code context for transition {index}"):
+            st.text(f"{earlier.name} → {later.name}")
+            language = st.selectbox("Language", ("SQL", "PySpark"), key=f"ui_language_{namespace}_{index}")
+            schema_approved = (index, index + 1) in approvals
+            snippet = st.text_area(
+                "Optional snippet", max_chars=MAX_CONTEXT_CHARS,
+                key=f"ui_context_{namespace}_{index}_{language}_{schema_approved}",
+            )
+            if snippet:
+                try:
+                    indicators = code_indicators(language, snippet)
+                except ValueError as exc:
+                    st.error(str(exc))
+                else:
+                    st.text("Text indicators: " + (", ".join(indicators) if indicators else "none recognized"))
+
+
 def show_result(result, signature):
     st.header("3. Investigation results")
     if result.first_structural_divergence is None:
@@ -240,6 +266,7 @@ def show_result(result, signature):
         )
     st.caption("Quoted text preserves whitespace and leading zeros. Empty value and Not applicable are separate labels.")
     st.caption("Differences are observations. An engineer determines whether they are expected.")
+    show_guidance([asdict(item) for item in for_investigation(result)], [item.name for item in result.checkpoints])
     for index, transition in enumerate(result.transitions, start=1):
         with st.expander(f"Transition {index}", expanded=True):
             display_pair(transition, signature)
@@ -364,6 +391,8 @@ def show_investigation(store, case):
         clear_run()
         st.session_state["ui_signature"] = signature
         st.session_state["ui_approvals"] = set()
+
+    show_code_context(summaries, signature, st.session_state["ui_approvals"])
 
     if not keys or any(not item.key_columns for item in settings.values()):
         st.info("Select a business key for the investigation and for any pair that needs different columns.")
