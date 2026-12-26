@@ -12,15 +12,21 @@ From the project folder, with the approved requirements installed in `.venv`:
 .\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 
-Open [http://127.0.0.1:8501](http://127.0.0.1:8501). Select **Synthetic demo**, then **Run investigation**. The first observed record difference is at **After Join → After Transformation**. For your own CSVs, assign checkpoint names and positions, choose a business key, and use the transition settings to map renamed columns. Review schema differences before approving a comparison. Replacing an upload or changing the order, keys, or mappings clears earlier approvals and results.
+Open [http://127.0.0.1:8501](http://127.0.0.1:8501). Create or select a case in the sidebar, select **Synthetic demo**, then click **Run investigation**. The first observed record difference is at **After Join → After Transformation**. For your own CSVs, assign checkpoint names and positions, choose a business key, and use the transition settings to map renamed columns. Review schema differences before approving a comparison. Replacing an upload or changing the order, keys, or mappings clears earlier approvals and results.
 
 In results, each key component has its own column. Quoted text preserves leading zeros and whitespace. Empty value marks an empty CSV field, and Not applicable marks a field that does not apply to that finding.
 
-Uploads and results are session-scoped. **Reset investigation** clears the current setup and results. Streamlit binds to localhost with usage statistics disabled in the project configuration.
+## Local history
+
+Choose **History and case details** to reopen or compare saved runs, update the case status, or record resolution notes and corrective actions. Use non-sensitive case names and notes. A run or schema approval saves a new attempt under the active case. For invalid CSVs, use **Record blocked attempt** to preserve the validation message. Use the deletion confirmation to remove a selected run. The activity list keeps its run ID and decision events without retaining the deleted result. Saved run comparison shows differences in recorded settings and coverage. Matching metadata cannot verify equivalent source data. A count marked **Not calculated** was unavailable.
+
+History is stored outside the repository at `%LOCALAPPDATA%\Data Pipeline Investigation Assistant\history.sqlite3` on Windows. The database retains UTC timestamps, settings, coverage, exact counts, and masked finding summaries. Original uploads, record keys, and before/after values are omitted. Keep local backups private and re-upload CSVs to run a new comparison. **Reset investigation** clears the active setup and live results while keeping saved history.
+
+Streamlit binds to localhost with usage statistics disabled.
 
 ## Development status
 
-CSV ingestion, pairwise and ordered checkpoint comparisons, and the Streamlit workflow are implemented. Persistent case and run history, downloadable reports, and SQL or PySpark context are pending. Parquet, Excel, and multi-user access remain outside the core MVP.
+CSV ingestion, pairwise and ordered checkpoint comparisons, the Streamlit workflow, and local case and run history are implemented. Downloadable reports and SQL or PySpark context are pending. Parquet, Excel, and multi-user access remain outside the core MVP.
 
 The approved stack uses Python, Pandas, Streamlit, SQLite, ReportLab, and pytest. The comparison engine is independent of the UI.
 

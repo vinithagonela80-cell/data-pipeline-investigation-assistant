@@ -1,0 +1,215 @@
+"""Streamlit case selection and read-only views over retained run evidence."""
+
+import sqlite3
+
+import streamlit as st
+
+from .history import CASE_STATUSES, HistoryError
+
+
+STORAGE_ERRORS = (OSError, sqlite3.Error, HistoryError)
+STORAGE_FAILURE = "Local history is unavailable. Check that local application storage is writable."
+STATUS_LABELS = {
+    "completed": "Completed",
+    "incomplete": "Incomplete",
+    "blocked": "Blocked",
+    "awaiting_confirmation": "Awaiting schema confirmation",
+    "presence_only": "Key presence only",
+}
+ACTIVITY_LABELS = {
+    "case_created": "Case created",
+    "run_saved": "Run saved",
+    "schema_approved": "Schema comparison approved",
+    "status_changed": "Case status changed",
+    "resolution_changed": "Resolution updated",
+    "run_deleted": "Run deleted",
+}
+
+
+def choose_case(store):
+    with st.sidebar:
+        st.header("Investigation case")
+        st.caption("Use labels and notes that contain no personal data or secrets.")
+        with st.form("new_case"):
+            name = st.text_input("New case name", max_chars=120)
+            create = st.form_submit_button("Create case")
+        if create:
+            try:
+                st.session_state["history_case"] = store.create_case(name)
+            except HistoryError as exc:
+                st.error(str(exc))
+            except STORAGE_ERRORS:
+                st.error("Case could not be created.")
+        cases = {case.id: case for case in store.list_cases()}
+        selected = st.selectbox(
+            "Active case", (None, *cases), index=1 if cases else 0,
+            format_func=lambda value: f"{cases[value].name} · {value[:8]}" if value else "Select a case",
+            key="history_case",
+        )
+        return cases.get(selected)
+
+
+def show_history(store, case):
+    st.header("Case history")
+    st.caption("Saved runs contain masked summaries. Re-upload the original CSVs for a new comparison.")
+    if case is None:
+        st.info("Create or select a case to view its history.")
+        return
+    st.text(f"Case: {case.name} · {case.id}")
+    st.text(f"Created: {case.created_at} UTC")
+
+    with st.form(f"case_details_{case.id}"):
+        status = st.selectbox("Case status", CASE_STATUSES, index=CASE_STATUSES.index(case.status))
+        notes = st.text_area("Resolution notes", value=case.resolution_notes, max_chars=2000)
+        action = st.text_area("Corrective action", value=case.corrective_action, max_chars=2000)
+        if st.form_submit_button("Save case details"):
+            try:
+                changed = store.update_case(case.id, status, notes, action)
+            except STORAGE_ERRORS:
+                st.error("Case details could not be saved.")
+            else:
+                st.success("Case details saved." if changed else "Case details are already up to date.")
+
+    runs = {run.id: run for run in store.list_runs(case.id)}
+    if st.session_state.pop("history_deleted", None) == case.id:
+        st.success("Saved run deleted.")
+    if runs:
+        _show_saved_runs(store, case, runs)
+    else:
+        st.info("This case has no saved runs.")
+
+    st.subheader("Activity")
+    st.dataframe([
+        {
+            "Time (UTC)": event.created_at,
+            "Event": ACTIVITY_LABELS[event.kind],
+            "Run": event.run_id or event.detail.get("deleted_run_id"),
+            "Details": _activity_detail(event.detail),
+        }
+        for event in store.list_activity(case.id)
+    ], hide_index=True)
+
+
+def _activity_detail(detail):
+    if "from" in detail:
+        return f"{detail['from']} → {detail['to']}"
+    if "fields" in detail:
+        return ", ".join(field.replace("_", " ") for field in detail["fields"])
+    if "status" in detail:
+        return STATUS_LABELS[detail["status"]]
+    if "before_position" in detail:
+        return f"Checkpoint {detail['before_position']} → {detail['after_position']}"
+    return detail.get("run_id", "")
+
+
+def _show_saved_runs(store, case, runs):
+    st.subheader("Saved runs")
+
+    def run_label(run_id):
+        run = runs[run_id]
+        return f"{run.created_at} · {STATUS_LABELS[run.status]} · {run_id[:8]}"
+
+    selected = st.selectbox("Saved run", tuple(runs), format_func=run_label, key=f"history_run_{case.id}")
+    alternatives = tuple(run_id for run_id in runs if run_id != selected)
+    compare = st.selectbox(
+        "Compare with another run", (None, *alternatives),
+        format_func=lambda run_id: run_label(run_id) if run_id else "No comparison",
+        key=f"history_compare_{case.id}_{selected}",
+    ) if alternatives else None
+    if compare:
+        first, second = (store.get_run(case.id, run_id) for run_id in (selected, compare))
+        st.caption(
+            "Saved summaries are shown side by side. Original CSVs were not retained, "
+            "so input equivalence cannot be verified."
+        )
+        differences = _recorded_differences(first.result, second.result)
+        if differences:
+            st.text("Recorded differences: " + ", ".join(differences) + ".")
+        for column, run in zip(st.columns(2), (first, second), strict=True):
+            with column:
+                _show_run(run)
+    else:
+        _show_run(store.get_run(case.id, selected))
+
+    with st.expander("Delete a saved run"):
+        confirmed = st.checkbox("Confirm deletion of this saved run", key=f"history_confirm_delete_{selected}")
+        if st.button("Delete selected run", disabled=not confirmed, key=f"history_delete_{selected}") and confirmed:
+            try:
+                store.delete_run(case.id, selected)
+            except STORAGE_ERRORS:
+                st.error("The run could not be deleted.")
+            else:
+                st.session_state["history_deleted"] = case.id
+                st.rerun()
+
+
+def _recorded_differences(first, second):
+    def signature(result):
+        pairs = [*result["transitions"]]
+        if result["source_to_final"] is not None:
+            pairs.append(result["source_to_final"])
+        return {
+            "checkpoint metadata": result["checkpoints"],
+            "selected business keys": [item["settings"]["key_columns"] for item in pairs],
+            "column mappings": [sorted(item["settings"]["column_mapping"]) for item in pairs],
+            "schema decisions": [item["settings"]["confirm_schema"] for item in pairs],
+            "comparison coverage": [
+                (item["status"], item["schema"], (item["counts"] or {}).get("changed") is not None)
+                for item in pairs
+            ],
+        }
+    before, after = signature(first), signature(second)
+    return [label for label in before if before[label] != after[label]]
+
+
+def _count_label(value):
+    return "Not calculated" if value is None else str(value)
+
+
+def _show_run(run):
+    result = run.result
+    st.text(f"{STATUS_LABELS[run.status]} · {run.created_at} UTC")
+    st.text(f"Run ID: {run.id} · Result version {run.result_version}")
+    if "validation_issue" in result:
+        st.text(result["validation_issue"])
+    else:
+        st.text(result["record_summary"])
+        structural = result["first_structural_divergence"]
+        st.text(
+            f"First structural divergence: transition {structural['transition_number']}."
+            if structural else "Structural divergence: none observed."
+        )
+        gaps = result["unresolved_record_transitions"]
+        if gaps:
+            st.warning("Record coverage gaps at adjacent transitions " + ", ".join(map(str, gaps)) + ".")
+
+    st.dataframe([
+        {
+            "Position": checkpoint.get("position", index), "Checkpoint": checkpoint["name"],
+            "Rows": _count_label(checkpoint.get("row_count")),
+            "Bytes": checkpoint["byte_count"],
+        }
+        for index, checkpoint in enumerate(result["checkpoints"], start=1)
+    ], hide_index=True)
+    if result["transitions"]:
+        _show_comparisons(result)
+
+
+def _show_comparisons(result):
+    comparisons = [(f"Transition {index}", item) for index, item in enumerate(result["transitions"], start=1)]
+    comparisons.append(("Source-to-final summary", result["source_to_final"]))
+    st.dataframe([
+        {
+            "Comparison": label,
+            "Coverage": STATUS_LABELS[item["status"]],
+            **{
+                key.title(): _count_label((item["counts"] or {}).get(key))
+                for key in ("missing", "additional", "changed", "unchanged")
+            },
+            "Omitted details": item["engine_omitted_findings"] + item["history_omitted_findings"],
+        }
+        for label, item in comparisons
+    ], hide_index=True)
+    with st.expander("Saved schemas, settings and masked evidence"):
+        st.caption("Record keys and before/after values have been omitted from retained findings.")
+        st.json({"checkpoints": result["checkpoints"], "comparisons": dict(comparisons)}, expanded=False)

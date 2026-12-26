@@ -11,4 +11,6 @@ Streamlit collects ordered CSV checkpoints and confirmed settings. Ingestion val
 | Reporting | Export the saved run result with settings, masking, coverage, and limitations. Include the saved run timestamp in the downloadable PDF investigation report. |
 | UI | Confirm schemas and mappings, present evidence, and expose case status, reruns, reports, and confirmed deletion. |
 
+SQLite stores cases, versioned run snapshots, and activity events in separate linked tables outside the repository. A run and its schema-approval event save in one transaction. History retains per-transition aggregate counts and up to 100 masked finding summaries per comparison. Original uploads, record keys, and before/after values are omitted from saved history.
+
 The target is Windows with 8 GB RAM. Process one pair at a time and measure peak memory with synthetic data before publishing capacity limits. Use a project virtual environment with Python 3.14.11 as the first candidate, Pandas for comparison, Streamlit for UI, standard-library SQLite for persistence, ReportLab for PDFs, and pytest for verification. Exact pins follow the E005 smoke test. Java, PySpark, and advanced code analysis remain outside the core dependency set.

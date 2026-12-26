@@ -8,6 +8,8 @@ from pathlib import Path
 
 import streamlit as st
 
+from pipeline_investigation import history
+from pipeline_investigation.history_ui import STORAGE_ERRORS, STORAGE_FAILURE, choose_case, show_history
 from pipeline_investigation.investigation import (
     CheckpointInput,
     ComparisonSettings,
@@ -43,7 +45,8 @@ def reset():
 
 
 def clear_run():
-    for key in ("ui_signature", "ui_approvals", "ui_run", "ui_result"):
+    for key in ("ui_signature", "ui_approvals", "ui_pending_schema", "ui_requested_run",
+                "ui_result", "ui_saved_run", "ui_save_failed"):
         st.session_state.pop(key, None)
 
 
@@ -55,7 +58,7 @@ def run_engine(checkpoints, keys=(), transitions=None, endpoint=None):
     )
 
 
-def collect_uploads():
+def collect_uploads(attempted):
     count = st.number_input(
         "Number of checkpoints", min_value=2, max_value=LIMITS.max_checkpoints, key="ui_count",
     )
@@ -74,6 +77,8 @@ def collect_uploads():
             )
             upload = st.file_uploader("CSV file", type="csv", key=f"ui_upload_{generation}_{slot}")
             slots.append((position, name, upload))
+            if upload is not None:
+                attempted.append((position, name, upload.size, upload.file_id))
 
     if len({position for position, _, _ in slots}) != count:
         raise InvestigationValidationError("Assign a distinct position to every checkpoint.")
@@ -116,10 +121,14 @@ def setup_pair(summaries, first, last, default_keys, namespace, label):
     return ComparisonSettings(default_keys if missing_keys and not selected else tuple(selected), mapping)
 
 
+def request_action(key, signature):
+    st.session_state[key] = signature
+
+
 def approve(signature, pair):
     if st.session_state.get("ui_signature") == signature:
         st.session_state["ui_approvals"].add(pair)
-        st.session_state["ui_run"] = True
+        st.session_state["ui_pending_schema"] = pair
 
 
 def exact_text(value):
@@ -243,14 +252,45 @@ def main():
     st.set_page_config(page_title="Data Pipeline Debugging & Investigation Assistant", layout="wide")
     st.title("Data Pipeline Debugging & Investigation Assistant")
     st.caption("Local workspace · Compare ordered CSV checkpoints and inspect the first observed difference.")
+    store = history.HistoryStore(history.default_db_path())
+    try:
+        store.initialize()
+        case = choose_case(store)
+    except STORAGE_ERRORS:
+        st.error(STORAGE_FAILURE)
+        case = None
+
+    investigation_tab, history_tab = st.tabs(("Investigation", "History and case details"))
+    with investigation_tab:
+        show_investigation(store, case)
+    with history_tab:
+        try:
+            show_history(store, case)
+        except STORAGE_ERRORS:
+            st.error("Saved history could not be loaded.")
+
+
+def show_investigation(store, case):
+    if case:
+        st.text(f"Active case: {case.name}")
+    else:
+        st.info("Create or select a case before saving an investigation.")
     st.button("Reset investigation", on_click=reset, key="reset")
     st.header("1. Checkpoints")
     mode = st.radio("Input mode", ("Upload CSVs", "Synthetic demo"), horizontal=True, key="ui_mode")
+    attempted = []
+    fingerprint = None
+    blocked_request = st.session_state.pop("ui_blocked_request", None)
     try:
         checkpoints = (
             tuple((name, (SAMPLE_DIR / file).read_bytes(), file) for name, file in DEMO)
-            if mode == "Synthetic demo" else collect_uploads()
+            if mode == "Synthetic demo" else collect_uploads(attempted)
         )
+        if mode == "Synthetic demo":
+            attempted = [
+                (position, name, len(data), file_id)
+                for position, (name, data, file_id) in enumerate(checkpoints, start=1)
+            ]
         if checkpoints is None:
             clear_run()
             st.info("Upload one CSV per checkpoint to inspect schemas and select keys.")
@@ -269,6 +309,20 @@ def main():
         clear_run()
         st.error("Check the checkpoint inputs.")
         st.text(str(exc))
+        if case:
+            blocked_signature = (case.id, mode, fingerprint, tuple(attempted), str(exc))
+            st.button(
+                "Record blocked attempt", key="ui_record_blocked", on_click=request_action,
+                args=("ui_blocked_request", blocked_signature),
+            )
+        if case and blocked_request == blocked_signature:
+            try:
+                metadata = [(position, name, size) for position, name, size, _ in sorted(attempted)]
+                store.save_blocked_input(case.id, str(exc), metadata)
+            except STORAGE_ERRORS:
+                st.error("Blocked attempt could not be saved.")
+            else:
+                st.success("Blocked attempt saved.")
         return
 
     st.dataframe([
@@ -303,7 +357,7 @@ def main():
     if last > 2:
         settings[(1, last)] = setup_pair(summaries, 1, last, keys, namespace, "Source-to-final settings")
     signature = (
-        fingerprint, keys,
+        case.id if case else None, fingerprint, keys,
         tuple((pair, item.key_columns, tuple(item.column_mapping.items())) for pair, item in settings.items()),
     )
     if st.session_state.get("ui_signature") != signature:
@@ -313,10 +367,14 @@ def main():
 
     if not keys or any(not item.key_columns for item in settings.values()):
         st.info("Select a business key for the investigation and for any pair that needs different columns.")
-    ready = bool(keys) and all(item.key_columns for item in settings.values())
-    if st.button("Run investigation", type="primary", disabled=not ready, key="ui_submit") or (
-        st.session_state.pop("ui_run", False) and ready
-    ):
+    ready = case is not None and bool(keys) and all(item.key_columns for item in settings.values())
+    approved_pair = st.session_state.pop("ui_pending_schema", None)
+    run_request = st.session_state.pop("ui_requested_run", None)
+    st.button(
+        "Run investigation", type="primary", disabled=not ready, key="ui_submit",
+        on_click=request_action, args=("ui_requested_run", signature),
+    )
+    if ready and (run_request == signature or approved_pair is not None):
         approvals = st.session_state["ui_approvals"]
         approved_settings = {
             pair: replace(item, confirm_schema=pair in approvals) for pair, item in settings.items()
@@ -325,9 +383,22 @@ def main():
             (summaries[first - 1].name, summaries[end - 1].name): approved_settings[(first, end)]
             for first, end in settings if end == first + 1
         }
-        st.session_state["ui_result"] = run_engine(
+        result = run_engine(
             checkpoints, keys, transitions, approved_settings.get((1, last)) if last > 2 else None,
         )
+        st.session_state["ui_result"] = result
+        st.session_state.pop("ui_saved_run", None)
+        st.session_state.pop("ui_save_failed", None)
+        try:
+            st.session_state["ui_saved_run"] = store.save_run(case.id, result, approved_pair=approved_pair)
+        except STORAGE_ERRORS:
+            if approved_pair is not None:
+                approvals.discard(approved_pair)
+            st.session_state["ui_save_failed"] = True
+    if st.session_state.get("ui_saved_run"):
+        st.success("Run saved to the active case.")
+    if st.session_state.get("ui_save_failed"):
+        st.error("Comparison finished, but its run was not saved to local history.")
     if "ui_result" in st.session_state:
         show_result(st.session_state["ui_result"], signature)
 
