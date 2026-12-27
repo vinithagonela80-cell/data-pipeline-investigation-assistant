@@ -74,9 +74,14 @@ def show_history(store, case):
             except STORAGE_ERRORS:
                 st.error("Case details could not be saved.")
             else:
-                st.success("Case details saved." if changed else "Case details are already up to date.")
                 if changed:
-                    case = store.get_case(case.id)
+                    # Rebuild the form with the persisted defaults before it accepts another edit.
+                    st.session_state["history_case_details_saved"] = case.id
+                    st.rerun()
+                st.success("Case details are already up to date.")
+
+    if st.session_state.pop("history_case_details_saved", None) == case.id:
+        st.success("Case details saved.")
 
     runs = {run.id: run for run in store.list_runs(case.id)}
     events = store.list_activity(case.id)

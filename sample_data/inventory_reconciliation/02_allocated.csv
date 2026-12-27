@@ -1,0 +1,5 @@
+warehouse,sku,on_hand,state
+South,0011,3,ready
+South,0007,5,hold
+North,0007,12,ready
+West,0100,7,ready

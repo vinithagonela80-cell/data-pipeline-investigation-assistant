@@ -488,6 +488,55 @@ def test_saved_run_comparison_discloses_differences_and_unavailable_counts(test_
     assert test_store.get_run(case.id, blocked.id).result["transitions"][0]["counts"] is None
 
 
+def test_checkpoint_reduction_preserves_order_and_clears_results_and_schema_settings(test_store):
+    app = start()
+    app.number_input(key="ui_count").set_value(3).run()
+    for slot, position in enumerate((3, 2, 1)):
+        app.number_input(key=f"ui_position_{slot}").set_value(position)
+    upload(app, [b"id,total\n1,12\n", b"id,amount\n1,11\n", b"id,amount\n1,10\n"])
+    choose_key(app)
+    next(widget for widget in app.checkbox if widget.key.endswith("_2_3_mapping")).check().run()
+    next(widget for widget in app.selectbox if (widget.key or "").endswith("_2_3_column_1")).set_value("total").run()
+    app.button(key="ui_submit").click().run()
+    app.button(key="ui_approve_(2, 3)_False").click().run()
+    result = app.session_state["ui_result"]
+    assert [item.name for item in result.checkpoints] == ["Checkpoint 3", "Checkpoint 2", "Checkpoint 1"]
+    assert result.transitions[1].settings.column_mapping == {"amount": "total"}
+    assert app.session_state["ui_approvals"] == {(2, 3)}
+    case_id = test_store.list_cases()[0].id
+    earlier_runs = test_store.list_runs(case_id)
+
+    app.number_input(key="ui_count").set_value(2).run()
+    assert not app.exception
+    assert [app.number_input(key=f"ui_position_{slot}").value for slot in range(2)] == [2, 1]
+    assert [item.name for item in app.session_state["ui_previews"]] == ["Checkpoint 2", "Checkpoint 1"]
+    result_is_hidden(app)
+    assert not app.session_state.get("ui_approvals")
+    assert not any(widget.value for widget in app.checkbox if widget.label == "Map renamed columns manually")
+    assert test_store.list_runs(case_id) == earlier_runs
+
+    choose_key(app)
+    app.button(key="ui_submit").click().run()
+    adjacent = app.session_state["ui_result"].transitions[0]
+    assert adjacent.settings.column_mapping == {}
+    assert adjacent.comparison.status is ComparisonStatus.AWAITING_CONFIRMATION
+    assert len(test_store.list_runs(case_id)) == len(earlier_runs) + 1
+
+
+def test_checkpoint_reduction_keeps_ambiguous_retained_positions_blocked():
+    app = start()
+    app.number_input(key="ui_count").set_value(3).run()
+    for slot, position in enumerate((3, 3, 1)):
+        app.number_input(key=f"ui_position_{slot}").set_value(position)
+    upload(app, [b"id,v\n1,A\n", b"id,v\n1,B\n", b"id,v\n1,C\n"])
+    assert any("Assign a distinct position" in item.value for item in app.text)
+
+    app.number_input(key="ui_count").set_value(2).run()
+    assert not app.exception
+    assert any("Assign a distinct position" in item.value for item in app.text)
+    result_is_hidden(app)
+
+
 def test_blocked_upload_order_retains_attempted_positions_and_sizes(test_store):
     app = start()
     upload(app, [b"id,v\n1,A\n", b"id,v\n1,B\n"])
@@ -500,6 +549,42 @@ def test_blocked_upload_order_retains_attempted_positions_and_sizes(test_store):
     assert saved.status == "blocked"
     assert [item["position"] for item in saved.result["checkpoints"]] == [1, 1]
     assert [item["byte_count"] for item in saved.result["checkpoints"]] == [9, 9]
+
+
+def test_consecutive_case_saves_persist_latest_fields_and_log_each_change(test_store):
+    app = start()
+    case_id = test_store.list_cases()[0].id
+    changes = (
+        ("In Progress", "Inspected synthetic source", "Compare checkpoints"),
+        ("Resolved", "Confirmed synthetic discrepancy", "Verified correction"),
+        ("Closed", "Reviewed final evidence", "Closed review"),
+    )
+    for status, notes, action in changes:
+        next(item for item in app.selectbox if item.label == "Case status").set_value(status)
+        next(item for item in app.text_area if item.label == "Resolution notes").set_value(notes)
+        next(item for item in app.text_area if item.label == "Corrective action").set_value(action)
+        next(item for item in app.button if item.label == "Save case details").click().run()
+        assert not app.exception
+        case = test_store.get_case(case_id)
+        assert (case.status, case.resolution_notes, case.corrective_action) == (status, notes, action)
+        assert [item.value for item in app.success].count("Case details saved.") == 1
+
+    events = test_store.list_activity(case_id)
+    assert [(event.kind, event.detail) for event in reversed(events)] == [
+        ("case_created", {}),
+        ("status_changed", {"from": "Open", "to": "In Progress"}),
+        ("resolution_changed", {"fields": ["resolution_notes", "corrective_action"]}),
+        ("status_changed", {"from": "In Progress", "to": "Resolved"}),
+        ("resolution_changed", {"fields": ["resolution_notes", "corrective_action"]}),
+        ("status_changed", {"from": "Resolved", "to": "Closed"}),
+        ("resolution_changed", {"fields": ["resolution_notes", "corrective_action"]}),
+    ]
+    next(item for item in app.button if item.label == "Save case details").click().run()
+    assert not app.exception
+    assert [item.value for item in app.success] == ["Case details are already up to date."]
+    app.run()
+    assert not app.success
+    assert test_store.list_activity(case_id) == events
 
 
 def test_old_case_form_cannot_update_newly_selected_case(test_store):

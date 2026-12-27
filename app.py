@@ -60,11 +60,28 @@ def run_engine(checkpoints, keys=(), transitions=None, endpoint=None):
     )
 
 
+def preserve_retained_checkpoint_order(previous_count):
+    count = st.session_state["ui_count"]
+    if count >= previous_count:
+        return
+    keys = [f"ui_position_{slot}" for slot in range(count)]
+    positions = [st.session_state[key] for key in keys]
+    # Compact the retained ranks before the widgets apply their new bounds.
+    # Equal positions stay equal so the existing validation can ask for a decision.
+    ranks = {position: rank for rank, position in enumerate(sorted(set(positions)), start=1)}
+    for key, position in zip(keys, positions, strict=True):
+        st.session_state[key] = ranks[position]
+
+
 def collect_uploads(attempted):
     count = st.number_input(
         "Number of checkpoints", min_value=2, max_value=LIMITS.max_checkpoints, key="ui_count",
+        on_change=preserve_retained_checkpoint_order, args=(st.session_state.get("ui_count", 2),),
     )
-    st.caption("Assign each checkpoint a unique position. Use its file picker to replace the CSV.")
+    st.caption(
+        "Assign each checkpoint a unique position. Reducing the count removes the last upload slots "
+        "and preserves the relative order of the retained checkpoints."
+    )
     slots = []
     generation = st.session_state.get("reset_generation", 0)
     for slot in range(count):
