@@ -47,6 +47,22 @@ def result_is_hidden(app):
     assert not any(section.value == "3. Investigation results" for section in app.header)
 
 
+def test_live_and_saved_partial_coverage_keep_endpoint_separate(test_store):
+    app = start()
+    app.number_input(key="ui_count").set_value(3).run()
+    upload(app, [b"id,v\n1,A\n", b"id,v\n1,A\n1,B\n", b"id,v\n1,C\n"])
+    choose_key(app)
+    app.button(key="ui_submit").click().run()
+    assert not app.exception
+    assert any(item.value == "Investigation outcome: Partial coverage" for item in app.text)
+    assert any("cannot be localized" in item.value for item in app.text)
+    assert app.session_state["ui_result"].first_record_divergence is None
+    case_id = test_store.list_cases()[0].id
+    assert test_store.list_runs(case_id)[0].status == "incomplete"
+    rows = next(item.value for item in app.dataframe if "Coverage" in item.value.columns)
+    assert rows["Changed"].tolist() == ["Not calculated", "Not calculated", "1"]
+
+
 def test_demo_run_and_reset():
     app = start()
     app.radio(key="ui_mode").set_value("Synthetic demo").run()
@@ -421,6 +437,34 @@ def test_case_edits_and_run_deletion_clear_prepared_exports(test_store):
     assert earlier.encode() in csv_data and latest.encode() not in csv_data
 
 
+@pytest.mark.parametrize("other_session", [False, True])
+def test_deleting_current_saved_run_leaves_live_result_unsaved(test_store, other_session):
+    app = start()
+    app.radio(key="ui_mode").set_value("Synthetic demo").run()
+    app.button(key="ui_submit").click().run()
+    case_id = test_store.list_cases()[0].id
+    run, = test_store.list_runs(case_id)
+    result = app.session_state["ui_result"]
+    deleting_session = start() if other_session else app
+    prepare_exports(app)
+    assert len(app.download_button) == 2
+
+    deleting_session.checkbox(key=f"history_confirm_delete_{run.id}").check().run()
+    deleting_session.button(key=f"history_delete_{run.id}").click().run()
+    if other_session:
+        app.run()
+    assert not app.exception
+    assert app.session_state["ui_result"] == result
+    assert "ui_saved_run" not in app.session_state
+    assert "ui_prepared_export" not in app.session_state and not app.download_button
+    assert any("saved run was deleted" in item.value for item in app.info)
+    assert not any(item.value == "Run saved to the active case." for item in app.success)
+    assert not any("select this saved run" in item.value for item in app.caption)
+    app.run()
+    assert test_store.list_runs(case_id) == []
+    assert sum(event.kind == "run_deleted" for event in test_store.list_activity(case_id)) == 1
+
+
 def test_history_read_failure_discards_prepared_downloads(test_store, monkeypatch):
     case = test_store.list_cases()[0]
     run_id = test_store.save_blocked_input(case.id, "Synthetic validation reason")
@@ -585,6 +629,35 @@ def test_consecutive_case_saves_persist_latest_fields_and_log_each_change(test_s
     app.run()
     assert not app.success
     assert test_store.list_activity(case_id) == events
+
+
+def test_stale_case_edit_warns_and_preserves_newer_values(test_store):
+    current, stale = start(), start()
+    case_id = test_store.list_cases()[0].id
+
+    def submit(app, status, notes, action):
+        next(item for item in app.selectbox if item.label == "Case status").set_value(status)
+        next(item for item in app.text_area if item.label == "Resolution notes").set_value(notes)
+        next(item for item in app.text_area if item.label == "Corrective action").set_value(action)
+        next(item for item in app.button if item.label == "Save case details").click().run()
+        assert not app.exception
+
+    submit(current, "In Progress", "Newer notes", "Newer action")
+    saved = test_store.get_case(case_id)
+    events = test_store.list_activity(case_id)
+    submit(stale, "Resolved", "Stale notes", "Stale action")
+    assert test_store.get_case(case_id) == saved
+    assert test_store.list_activity(case_id) == events
+    assert any("Case details changed since this form was opened" in item.value for item in stale.warning)
+    assert not stale.success
+    assert next(item for item in stale.text_area if item.label == "Resolution notes").value == "Newer notes"
+
+    submit(stale, "Resolved", "Reviewed the latest notes", "Verified the latest action")
+    updated = test_store.get_case(case_id)
+    assert (updated.status, updated.resolution_notes, updated.corrective_action) == (
+        "Resolved", "Reviewed the latest notes", "Verified the latest action",
+    )
+    assert len(test_store.list_activity(case_id)) == len(events) + 2
 
 
 def test_old_case_form_cannot_update_newly_selected_case(test_store):

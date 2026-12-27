@@ -10,6 +10,35 @@ from .ingestion import CsvLimits, CsvValidationError, read_checkpoint
 from .models import Checkpoint, CheckpointSummary, ComparisonStatus, PairResult
 
 
+OUTCOME_LABELS = {
+    ComparisonStatus.COMPLETED: "Completed",
+    ComparisonStatus.INCOMPLETE: "Partial coverage",
+    ComparisonStatus.AWAITING_CONFIRMATION: "Awaiting schema confirmation",
+    ComparisonStatus.BLOCKED: "Blocked",
+}
+UNLOCALIZED_DIVERGENCE = "Cannot be localized from adjacent comparisons"
+NO_ADJACENT_RECORD_COMPARISONS = (
+    "No adjacent record-level comparisons could be made. "
+    "The first record-level divergence cannot be localized."
+)
+NO_OBSERVED_DIFFERENCES_WITH_GAPS = (
+    "No record-level differences were observed in the adjacent comparisons that ran. "
+    "Adjacent record coverage was incomplete, so differences cannot be ruled out."
+)
+
+
+def comparison_outcome(statuses: Sequence[ComparisonStatus]) -> ComparisonStatus:
+    """Summarize available evidence across adjacent and endpoint comparisons."""
+    if statuses and all(status == ComparisonStatus.COMPLETED for status in statuses):
+        return ComparisonStatus.COMPLETED
+    if any(status in (ComparisonStatus.COMPLETED, ComparisonStatus.INCOMPLETE, ComparisonStatus.PRESENCE_ONLY)
+           for status in statuses):
+        return ComparisonStatus.INCOMPLETE
+    if ComparisonStatus.AWAITING_CONFIRMATION in statuses:
+        return ComparisonStatus.AWAITING_CONFIRMATION
+    return ComparisonStatus.BLOCKED
+
+
 @dataclass(frozen=True, slots=True)
 class CheckpointInput:
     """A display name and a caller-owned binary stream positioned at the CSV start."""
@@ -81,6 +110,12 @@ class InvestigationResult:
     input_bytes: int
     input_cells: int
     schema_version: int = 1
+
+    @property
+    def outcome(self) -> ComparisonStatus:
+        return comparison_outcome(tuple(
+            item.comparison.status for item in (*self.transitions, self.source_to_final)
+        ))
 
 
 def investigate(
@@ -206,12 +241,9 @@ def _record_summary(
 ) -> str:
     if first is None:
         if all(item.comparison.counts is None for item in transitions):
-            return "No record-level comparisons could be made. Differences cannot be ruled out."
+            return NO_ADJACENT_RECORD_COMPARISONS
         if unresolved:
-            return (
-                "No record-level differences were observed in the comparisons that ran. "
-                "Record coverage was incomplete, so differences cannot be ruled out."
-            )
+            return NO_OBSERVED_DIFFERENCES_WITH_GAPS
         return "No record-level differences were observed across the supplied transitions."
 
     comparison = transitions[first.transition_number - 1].comparison

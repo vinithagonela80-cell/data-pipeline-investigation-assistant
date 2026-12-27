@@ -17,6 +17,7 @@ from pipeline_investigation.investigation import (
     ComparisonSettings,
     InvestigationLimits,
     InvestigationValidationError,
+    OUTCOME_LABELS,
     investigate,
 )
 from pipeline_investigation.models import ComparisonStatus
@@ -48,7 +49,7 @@ def reset():
 
 def clear_run():
     for key in ("ui_signature", "ui_approvals", "ui_pending_schema", "ui_requested_run",
-                "ui_result", "ui_saved_run", "ui_save_failed"):
+                "ui_result", "ui_saved_run", "ui_save_failed", "ui_deleted_live_run"):
         st.session_state.pop(key, None)
 
 
@@ -268,6 +269,7 @@ def show_code_context(summaries, signature, approvals):
 
 def show_result(result, signature):
     st.header("3. Investigation results")
+    st.text(f"Investigation outcome: {OUTCOME_LABELS[result.outcome]}")
     if result.first_structural_divergence is None:
         st.text("Structural divergence: none observed.")
     else:
@@ -436,15 +438,28 @@ def show_investigation(store, case):
         st.session_state["ui_result"] = result
         st.session_state.pop("ui_saved_run", None)
         st.session_state.pop("ui_save_failed", None)
+        st.session_state.pop("ui_deleted_live_run", None)
         try:
             st.session_state["ui_saved_run"] = store.save_run(case.id, result, approved_pair=approved_pair)
         except STORAGE_ERRORS:
             if approved_pair is not None:
                 approvals.discard(approved_pair)
             st.session_state["ui_save_failed"] = True
-    if st.session_state.get("ui_saved_run"):
-        st.success("Run saved to the active case.")
-        st.caption("Open History and case details and select this saved run to download its PDF or CSV.")
+    saved_run_id = st.session_state.get("ui_saved_run")
+    if case is not None and saved_run_id:
+        try:
+            exists = store.run_exists(case.id, saved_run_id)
+        except STORAGE_ERRORS:
+            st.warning("Local history is unavailable. The saved run status could not be verified.")
+        else:
+            if exists:
+                st.success("Run saved to the active case.")
+                st.caption("Open History and case details and select this saved run to download its PDF or CSV.")
+            else:
+                st.session_state.pop("ui_saved_run", None)
+                st.session_state["ui_deleted_live_run"] = True
+    if st.session_state.get("ui_deleted_live_run"):
+        st.info("The result is still available in this session. Its saved run was deleted.")
     if st.session_state.get("ui_save_failed"):
         st.error("Comparison finished, but its run was not saved to local history.")
     if "ui_result" in st.session_state:

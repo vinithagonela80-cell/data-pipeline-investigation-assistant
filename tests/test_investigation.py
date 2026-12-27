@@ -255,12 +255,13 @@ def test_exact_budget_counts_each_checkpoint_once():
     assert [item.source.getvalue() for item in sources] == [csv.encode()] * 3
 
 
-def test_invalid_intermediate_blocks_both_neighbors_without_bridging_them():
+@pytest.mark.parametrize(("final_value", "changed", "unchanged"), [("C", 1, 0), ("A", 0, 1)])
+def test_invalid_intermediate_blocks_both_neighbors_without_bridging_them(final_value, changed, unchanged):
     result = investigate(
         inputs(
             ("Source", "id,v\n1,A\n"),
             ("Middle", "id,v\n1,A\n1,B\n"),
-            ("Final", "id,v\n1,C\n"),
+            ("Final", f"id,v\n1,{final_value}\n"),
         ),
         key_columns=("id",),
     )
@@ -268,8 +269,30 @@ def test_invalid_intermediate_blocks_both_neighbors_without_bridging_them():
     assert [(item.before_position, item.after_position) for item in result.transitions] == [(1, 2), (2, 3)]
     assert result.unresolved_record_transitions == (1, 2)
     assert result.first_record_divergence is None
-    assert "No record-level comparisons could be made" in result.record_summary
-    assert result.source_to_final.comparison.counts == RecordCounts(0, 0, 1, 1, 0)
+    assert "No adjacent record-level comparisons could be made" in result.record_summary
+    assert "cannot be localized" in result.record_summary
+    assert result.outcome == ComparisonStatus.INCOMPLETE
+    assert result.source_to_final.comparison.counts == RecordCounts(0, 0, 1, changed, unchanged)
+
+
+@pytest.mark.parametrize(
+    ("columns", "final_rows", "endpoint", "outcome"),
+    [
+        ("id,v", "1,A\n1,B\n", ComparisonStatus.BLOCKED, ComparisonStatus.BLOCKED),
+        ("id,new", "1,A\n", ComparisonStatus.AWAITING_CONFIRMATION, ComparisonStatus.AWAITING_CONFIRMATION),
+    ],
+)
+def test_blocked_adjacent_coverage_respects_an_unavailable_endpoint(columns, final_rows, endpoint, outcome):
+    result = investigate(
+        inputs(("Source", "id,v\n1,A\n"), ("Middle", "id,v\n1,A\n1,B\n"),
+               ("Final", f"{columns}\n{final_rows}")),
+        key_columns=("id",),
+    )
+    assert all(pair.comparison.counts is None for pair in result.transitions)
+    assert result.source_to_final.comparison.status == endpoint
+    assert result.source_to_final.comparison.counts is None
+    assert result.outcome == outcome
+    assert result.first_record_divergence is None
 
 
 @pytest.mark.parametrize("confirmation", ["false", 1, None])
@@ -326,7 +349,9 @@ def test_awaiting_confirmation_does_not_claim_no_divergence_when_other_pair_is_u
     assert result.first_structural_divergence == Divergence(1)
     assert result.first_record_divergence is None
     assert result.unresolved_record_transitions == (1,)
+    assert "adjacent comparisons that ran" in result.record_summary
     assert "differences cannot be ruled out" in result.record_summary
+    assert result.outcome == ComparisonStatus.INCOMPLETE
 
 
 def test_pair_engine_receives_each_parsed_checkpoint_by_reference(monkeypatch):

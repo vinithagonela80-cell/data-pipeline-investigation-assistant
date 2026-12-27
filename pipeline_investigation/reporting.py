@@ -16,7 +16,8 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import KeepTogether, LongTable, Paragraph, SimpleDocTemplate, Spacer, TableStyle
 
-from .history import RESULT_VERSION, Case, SavedRun, _safe_text
+from .history import RESULT_VERSION, Case, SavedRun, _safe_text, saved_record_summary
+from .investigation import OUTCOME_LABELS, UNLOCALIZED_DIVERGENCE
 
 
 TITLE = "Data Pipeline Debugging & Investigation Assistant"
@@ -112,7 +113,7 @@ def generate_csv(case: Case, run: SavedRun) -> bytes:
     writer.writeheader()
     identity = {
         "case_id": _label(case.id), "run_id": _label(run.id), "saved_run_utc": _label(run.created_at),
-        "run_outcome": _STATUS[run.status], "result_version": str(run.result_version),
+        "run_outcome": OUTCOME_LABELS[run.status], "result_version": str(run.result_version),
     }
 
     def write(row):
@@ -238,7 +239,7 @@ def generate_pdf(case: Case, run: SavedRun, *, generated_at: datetime | None = N
     line("Saved run ID", _label(run.id))
     line("Saved run timestamp (UTC)", _label(run.created_at))
     line("Report generated (UTC)", generated)
-    line("Saved run outcome", _STATUS[run.status])
+    line("Saved run outcome", OUTCOME_LABELS[run.status])
     line("Saved result version", str(run.result_version))
 
     story.append(_paragraph("Current case details", section))
@@ -283,11 +284,11 @@ def generate_pdf(case: Case, run: SavedRun, *, generated_at: datetime | None = N
         record_divergence = _divergence(result, "first_record_divergence")
         if result["first_record_divergence"] is None:
             if all(pair["counts"] is None for pair in result["transitions"]):
-                record_divergence = NOT_CALCULATED
+                record_divergence = UNLOCALIZED_DIVERGENCE
             elif result["unresolved_record_transitions"]:
                 record_divergence = "None observed within available coverage"
         line("First record-level divergence", record_divergence)
-        line("Record coverage", _label(result["record_summary"], 1024))
+        line("Adjacent record coverage", _label(saved_record_summary(result), 1024))
         gaps = result["unresolved_record_transitions"]
         if gaps:
             line("Adjacent transitions with coverage gaps", ", ".join(map(str, gaps)))

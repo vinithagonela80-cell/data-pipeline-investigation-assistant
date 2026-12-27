@@ -7,7 +7,8 @@ from reportlab.platypus.doctemplate import LayoutError
 import streamlit as st
 
 from .guidance_ui import show_guidance
-from .history import CASE_STATUSES, HistoryError
+from .history import CASE_STATUSES, CaseEditConflict, HistoryError, saved_record_summary
+from .investigation import OUTCOME_LABELS
 from .reporting import ExportError, download_names, generate_csv, generate_pdf
 
 
@@ -53,7 +54,12 @@ def choose_case(store):
         return cases.get(selected)
 
 
+def _request_case_details_save(case):
+    st.session_state["history_case_details_request"] = case
+
+
 def show_history(store, case):
+    submitted_case = st.session_state.pop("history_case_details_request", None)
     st.header("Case history")
     st.caption("Saved runs contain masked summaries. Re-upload the original CSVs for a new comparison.")
     if case is None:
@@ -68,18 +74,25 @@ def show_history(store, case):
         status = st.selectbox("Case status", CASE_STATUSES, index=CASE_STATUSES.index(case.status))
         notes = st.text_area("Resolution notes", value=case.resolution_notes, max_chars=2000)
         action = st.text_area("Corrective action", value=case.corrective_action, max_chars=2000)
-        if st.form_submit_button("Save case details"):
-            try:
-                changed = store.update_case(case.id, status, notes, action)
-            except STORAGE_ERRORS:
-                st.error("Case details could not be saved.")
-            else:
-                if changed:
-                    # Rebuild the form with the persisted defaults before it accepts another edit.
-                    st.session_state["history_case_details_saved"] = case.id
-                    st.rerun()
-                st.success("Case details are already up to date.")
+        st.form_submit_button("Save case details", on_click=_request_case_details_save, args=(case,))
 
+    if submitted_case is not None and submitted_case.id == case.id:
+        try:
+            changed = store.update_case(case.id, status, notes, action, expected_case=submitted_case)
+        except CaseEditConflict:
+            st.session_state["history_case_details_conflict"] = case.id
+            st.rerun()
+        except STORAGE_ERRORS:
+            st.error("Case details could not be saved.")
+        else:
+            if changed:
+                # Rebuild the form with the persisted defaults before it accepts another edit.
+                st.session_state["history_case_details_saved"] = case.id
+                st.rerun()
+            st.success("Case details are already up to date.")
+
+    if st.session_state.pop("history_case_details_conflict", None) == case.id:
+        st.warning("Case details changed since this form was opened. Review the latest values and submit your edits again.")
     if st.session_state.pop("history_case_details_saved", None) == case.id:
         st.success("Case details saved.")
 
@@ -111,7 +124,7 @@ def _activity_detail(detail):
     if "fields" in detail:
         return ", ".join(field.replace("_", " ") for field in detail["fields"])
     if "status" in detail:
-        return STATUS_LABELS[detail["status"]]
+        return f"At save: {OUTCOME_LABELS[detail['status']]}"
     if "before_position" in detail:
         return f"Checkpoint {detail['before_position']} → {detail['after_position']}"
     return detail.get("run_id", "")
@@ -122,7 +135,7 @@ def _show_saved_runs(store, case, runs):
 
     def run_label(run_id):
         run = runs[run_id]
-        return f"{run.created_at} · {STATUS_LABELS[run.status]} · {run_id[:8]}"
+        return f"{run.created_at} · {OUTCOME_LABELS[run.status]} · {run_id[:8]}"
 
     selected = st.selectbox("Saved run", tuple(runs), format_func=run_label, key=f"history_run_{case.id}")
     selected_run = store.get_run(case.id, selected)
@@ -223,12 +236,12 @@ def _count_label(value):
 
 def _show_run(run):
     result = run.result
-    st.text(f"{STATUS_LABELS[run.status]} · {run.created_at} UTC")
+    st.text(f"{OUTCOME_LABELS[run.status]} · {run.created_at} UTC")
     st.text(f"Run ID: {run.id} · Result version {run.result_version}")
     if "validation_issue" in result:
         st.text(result["validation_issue"])
     else:
-        st.text(result["record_summary"])
+        st.text(saved_record_summary(result))
         structural = result["first_structural_divergence"]
         st.text(
             f"First structural divergence: transition {structural['transition_number']}."

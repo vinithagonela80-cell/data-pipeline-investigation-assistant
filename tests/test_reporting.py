@@ -1,8 +1,10 @@
+from contextlib import closing
 import csv
 from dataclasses import replace
 from datetime import UTC, datetime
 from io import BytesIO, StringIO
 import re
+import sqlite3
 
 import pytest
 
@@ -111,6 +113,45 @@ def test_blocked_before_comparison_and_legacy_runs_are_exportable(local_case, pa
     reporting.generate_pdf(case, legacy)
     assert "Guidance was not retained for this earlier run." in paragraph_text
     assert csv_rows(case, legacy)[0]["changed"] == "1"
+
+
+@pytest.mark.parametrize("earlier_snapshot", [False, True])
+def test_partial_endpoint_coverage_exports_preserve_saved_evidence(local_case, paragraph_text, earlier_snapshot):
+    store, case_id = local_case
+    result = investigate(
+        (
+            CheckpointInput("Source", BytesIO(b"id,v\n0001,A\n0002,B\n")),
+            CheckpointInput("Middle", BytesIO(b"id,v\n0001,A\n0001,B\n")),
+            CheckpointInput("Final", BytesIO(b"id,v\n0001,C\n0002,B\n")),
+        ),
+        key_columns=("id",),
+    )
+    run_id = store.save_run(case_id, result)
+    with closing(sqlite3.connect(store.path)) as db:
+        if earlier_snapshot:
+            with db:
+                db.execute(
+                    "UPDATE runs SET status = 'blocked', "
+                    "result_json = json_set(result_json, '$.record_summary', ?) WHERE id = ?",
+                    ("No record-level comparisons could be made. Differences cannot be ruled out.", run_id),
+                )
+        original = db.execute("SELECT status, result_json FROM runs WHERE id = ?", (run_id,)).fetchone()
+        run = store.get_run(case_id, run_id)
+        case = store.get_case(case_id)
+        assert store.list_runs(case_id)[0].status == run.status == "incomplete"
+        assert reporting.generate_pdf(case, run).startswith(b"%PDF-")
+        assert "Saved run outcome: Partial coverage" in paragraph_text
+        assert "First record-level divergence: Cannot be localized from adjacent comparisons" in paragraph_text
+        assert "Recorded counts: Missing 0, Additional 0, Changed 1, Unchanged 1" in paragraph_text
+        assert not any("No record-level comparisons could be made" in line for line in paragraph_text)
+        rows = [row for row in csv_rows(case, run) if row["row_type"] == "comparison_summary"]
+        assert [row["run_outcome"] for row in rows] == ["Partial coverage"] * 3
+        assert [(row["comparison_id"], row["coverage"], row["changed"], row["unchanged"]) for row in rows] == [
+            ("transition_1", "Blocked", "Not calculated", "Not calculated"),
+            ("transition_2", "Blocked", "Not calculated", "Not calculated"),
+            ("source_to_final", "Completed", "1", "1"),
+        ]
+        assert db.execute("SELECT status, result_json FROM runs WHERE id = ?", (run_id,)).fetchone() == original
 
 
 def test_csv_round_trip_formula_fields_and_missing_raw_evidence(local_case, paragraph_text):

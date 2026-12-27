@@ -11,6 +11,8 @@ import sqlite3
 from uuid import uuid4
 
 from .guidance import for_investigation
+from .investigation import NO_ADJACENT_RECORD_COMPARISONS, NO_OBSERVED_DIFFERENCES_WITH_GAPS, comparison_outcome
+from .models import ComparisonStatus
 
 
 CASE_STATUSES = ("Open", "In Progress", "Resolved", "Closed")
@@ -69,6 +71,10 @@ _SENSITIVE = re.compile(
 
 class HistoryError(ValueError):
     """A history operation cannot be completed with the supplied input."""
+
+
+class CaseEditConflict(HistoryError):
+    """Case details no longer match the values shown on the submitted form."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,14 +203,25 @@ def _snapshot(result):
     }
 
 
-def _outcome(result):
-    adjacent = [item.comparison.status.value for item in result.transitions]
-    if all(status == "blocked" for status in adjacent):
-        return "blocked"
-    comparisons = [*adjacent, result.source_to_final.comparison.status.value]
-    if "awaiting_confirmation" in comparisons:
-        return "awaiting_confirmation"
-    return "completed" if all(status == "completed" for status in comparisons) else "incomplete"
+def saved_record_summary(result):
+    """Present the available adjacent evidence without rewriting saved snapshots."""
+    adjacent = result["transitions"]
+    if adjacent and result["first_record_divergence"] is None and all("counts" in pair for pair in adjacent):
+        if all(pair["counts"] is None for pair in adjacent):
+            return NO_ADJACENT_RECORD_COMPARISONS
+        if result["unresolved_record_transitions"]:
+            return NO_OBSERVED_DIFFERENCES_WITH_GAPS
+    return result["record_summary"]
+
+
+def _saved_outcome(recorded, adjacent, endpoint):
+    if not adjacent or endpoint is None:
+        return recorded
+    try:
+        statuses = tuple(ComparisonStatus(value) for value in (*adjacent, endpoint))
+    except ValueError:
+        return recorded
+    return comparison_outcome(statuses).value
 
 
 class HistoryStore:
@@ -259,7 +276,7 @@ class HistoryStore:
             raise HistoryError("This case no longer exists.")
         return Case(**row)
 
-    def update_case(self, case_id, status, resolution_notes, corrective_action):
+    def update_case(self, case_id, status, resolution_notes, corrective_action, *, expected_case: Case | None = None):
         if status not in CASE_STATUSES:
             raise HistoryError("Choose a supported case status.")
         resolution_notes = _safe_text(resolution_notes, 2000)
@@ -269,6 +286,13 @@ class HistoryStore:
             current = db.execute("SELECT * FROM cases WHERE id = ?", (case_id,)).fetchone()
             if current is None:
                 raise HistoryError("This case no longer exists.")
+            if expected_case is not None and (
+                expected_case.id != case_id or any(
+                    current[field] != getattr(expected_case, field)
+                    for field in ("status", "resolution_notes", "corrective_action")
+                )
+            ):
+                raise CaseEditConflict("Case details changed since this form was opened.")
             changed = [
                 name for name, value in (("resolution_notes", resolution_notes), ("corrective_action", corrective_action))
                 if current[name] != value
@@ -287,7 +311,7 @@ class HistoryStore:
         return True
 
     def save_run(self, case_id, result, *, approved_pair=None):
-        return self._insert_run(case_id, _outcome(result), _snapshot(result), approved_pair)
+        return self._insert_run(case_id, result.outcome.value, _snapshot(result), approved_pair)
 
     def save_blocked_input(self, case_id, issue, checkpoints=()):
         return self._insert_run(case_id, "blocked", {
@@ -318,10 +342,31 @@ class HistoryStore:
     def list_runs(self, case_id):
         with self._connect() as db:
             rows = db.execute(
-                "SELECT id, case_id, created_at, status, result_version FROM runs WHERE case_id = ? "
-                "ORDER BY created_at DESC, rowid DESC", (case_id,),
+                "SELECT id, case_id, created_at, status, result_version, "
+                "CASE WHEN status IN ('blocked', 'awaiting_confirmation') AND result_version = ? "
+                "THEN (SELECT json_group_array(json_extract(value, '$.status')) "
+                "FROM json_each(result_json, '$.transitions')) END AS adjacent, "
+                "CASE WHEN status IN ('blocked', 'awaiting_confirmation') AND result_version = ? "
+                "THEN json_extract(result_json, '$.source_to_final.status') END AS endpoint "
+                "FROM runs WHERE case_id = ? "
+                "ORDER BY created_at DESC, rowid DESC",
+                (RESULT_VERSION, RESULT_VERSION, case_id),
             )
-            return [RunSummary(**row) for row in rows]
+            summaries = []
+            for row in rows:
+                values = dict(row)
+                adjacent_json = values.pop("adjacent")
+                endpoint = values.pop("endpoint")
+                if adjacent_json:
+                    values["status"] = _saved_outcome(values["status"], json.loads(adjacent_json), endpoint)
+                summaries.append(RunSummary(**values))
+            return summaries
+
+    def run_exists(self, case_id, run_id):
+        with self._connect() as db:
+            return db.execute(
+                "SELECT 1 FROM runs WHERE case_id = ? AND id = ?", (case_id, run_id)
+            ).fetchone() is not None
 
     def get_run(self, case_id, run_id):
         with self._connect() as db:
@@ -332,6 +377,11 @@ class HistoryStore:
         if values["result_version"] != RESULT_VERSION:
             raise HistoryError("This run uses an unsupported result version.")
         result = json.loads(values.pop("result_json"))
+        if values["status"] in ("blocked", "awaiting_confirmation"):
+            values["status"] = _saved_outcome(
+                values["status"], [pair.get("status") for pair in result["transitions"]],
+                (result["source_to_final"] or {}).get("status"),
+            )
         return SavedRun(**values, result=result)
 
     def list_activity(self, case_id):
