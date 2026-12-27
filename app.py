@@ -294,6 +294,7 @@ def main():
         try:
             show_history(store, case)
         except STORAGE_ERRORS:
+            st.session_state.pop("ui_prepared_export", None)
             st.error("Saved history could not be loaded.")
 
 
@@ -426,6 +427,7 @@ def show_investigation(store, case):
             st.session_state["ui_save_failed"] = True
     if st.session_state.get("ui_saved_run"):
         st.success("Run saved to the active case.")
+        st.caption("Open History and case details and select this saved run to download its PDF or CSV.")
     if st.session_state.get("ui_save_failed"):
         st.error("Comparison finished, but its run was not saved to local history.")
     if "ui_result" in st.session_state:

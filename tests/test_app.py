@@ -7,7 +7,7 @@ import pytest
 
 from streamlit.testing.v1 import AppTest
 
-from pipeline_investigation import history
+from pipeline_investigation import history, history_ui
 from pipeline_investigation.models import ComparisonStatus, RecordCounts
 
 
@@ -383,6 +383,91 @@ def test_case_switch_discards_old_blocked_input_action(test_store):
     assert test_store.list_runs(first) == test_store.list_runs(second) == []
 
 
+def prepare_exports(app):
+    next(item for item in app.button if item.label == "Prepare PDF and CSV").click().run()
+
+
+def test_case_edits_and_run_deletion_clear_prepared_exports(test_store):
+    case = test_store.list_cases()[0]
+    earlier = test_store.save_blocked_input(case.id, "Synthetic earlier validation reason")
+    latest = test_store.save_blocked_input(case.id, "Synthetic latest validation reason")
+    app = start()
+    app.selectbox(key=f"history_run_{case.id}").set_value(latest).run()
+    prepare_exports(app)
+    assert len(app.download_button) == 2
+    original_run = test_store.get_run(case.id, latest)
+    events = test_store.list_activity(case.id)
+
+    next(item for item in app.text_area if item.label == "Resolution notes").set_value("Reviewed synthetic evidence")
+    next(item for item in app.button if item.label == "Save case details").click().run()
+    assert not app.exception
+    assert not app.download_button and "ui_prepared_export" not in app.session_state
+    assert len(test_store.list_activity(case.id)) == len(events) + 1
+    prepare_exports(app)
+    updated_case = test_store.get_case(case.id)
+    assert app.session_state["ui_prepared_export"][0] == (case.id, latest, updated_case.updated_at)
+    assert test_store.get_run(case.id, latest) == original_run
+
+    app.checkbox(key=f"history_confirm_delete_{latest}").check().run()
+    app.button(key=f"history_delete_{latest}").click().run()
+    assert not app.exception
+    assert not app.download_button and "ui_prepared_export" not in app.session_state
+    assert [run.id for run in test_store.list_runs(case.id)] == [earlier]
+    assert [event.detail["run_id"] for event in test_store.list_activity(case.id)
+            if event.kind == "run_deleted"] == [latest]
+    prepare_exports(app)
+    identity, _, csv_data = app.session_state["ui_prepared_export"]
+    assert identity[:2] == (case.id, earlier)
+    assert earlier.encode() in csv_data and latest.encode() not in csv_data
+
+
+def test_history_read_failure_discards_prepared_downloads(test_store, monkeypatch):
+    case = test_store.list_cases()[0]
+    run_id = test_store.save_blocked_input(case.id, "Synthetic validation reason")
+    original_runs = test_store.list_runs(case.id)
+    original_events = test_store.list_activity(case.id)
+    app = start()
+    prepare_exports(app)
+    assert len(app.download_button) == 2
+
+    def unavailable(*args):
+        raise sqlite3.OperationalError("synthetic read failure")
+
+    with monkeypatch.context() as failure:
+        failure.setattr(history.HistoryStore, "get_run", unavailable)
+        app.run()
+        assert not app.exception
+        assert any("Saved history could not be loaded" in item.value for item in app.error)
+        assert not app.download_button and "ui_prepared_export" not in app.session_state
+    app.run()
+    assert not app.download_button
+    prepare_exports(app)
+    assert app.session_state["ui_prepared_export"][0][:2] == (case.id, run_id)
+    assert test_store.list_runs(case.id) == original_runs
+    assert test_store.list_activity(case.id) == original_events
+
+
+def test_failed_export_preparation_clears_both_downloads(test_store, monkeypatch):
+    case = test_store.list_cases()[0]
+    test_store.save_blocked_input(case.id, "Synthetic validation reason")
+    original_runs = test_store.list_runs(case.id)
+    original_events = test_store.list_activity(case.id)
+    app = start()
+    prepare_exports(app)
+    assert len(app.download_button) == 2
+
+    def too_large(*args):
+        raise history_ui.ExportError("The export exceeds the 2 MiB file limit.")
+
+    monkeypatch.setattr(history_ui, "generate_csv", too_large)
+    prepare_exports(app)
+    assert not app.exception
+    assert any("2 MiB file limit" in item.value for item in app.error)
+    assert not app.download_button and "ui_prepared_export" not in app.session_state
+    assert test_store.list_runs(case.id) == original_runs
+    assert test_store.list_activity(case.id) == original_events
+
+
 def test_saved_run_comparison_discloses_differences_and_unavailable_counts(test_store):
     app = start()
     upload(app, [b"id,zone,v\n1,A,A\n2,A,B\n", b"id,zone,v\n1,A,A\n2,A,B\n"])
@@ -535,3 +620,51 @@ def test_context_is_invalidated_when_switching_cases(test_store):
     assert all(not item.value for item in app.text_area if item.label == "Optional snippet")
     assert not any(item.value.startswith("Text indicators:") for item in app.text)
     assert test_store.list_runs(first) == test_store.list_runs(second) == []
+
+
+def test_saved_exports_reopen_without_uploads_or_history_changes(test_store):
+    app = start()
+    app.radio(key="ui_mode").set_value("Synthetic demo").run()
+    app.button(key="ui_submit").click().run()
+    case = test_store.list_cases()[0]
+    run, = test_store.list_runs(case.id)
+    original = test_store.get_run(case.id, run.id)
+    events = test_store.list_activity(case.id)
+    reopened = start()
+    assert all(widget.value is None for widget in reopened.file_uploader)
+    next(item for item in reopened.button if item.label == "Prepare PDF and CSV").click().run()
+    assert not reopened.exception
+    assert [item.label for item in reopened.download_button] == [
+        "Download investigation PDF", "Download findings CSV",
+    ]
+    identity, pdf, csv = reopened.session_state["ui_prepared_export"]
+    assert identity[:2] == (case.id, run.id)
+    assert pdf.startswith(b"%PDF-") and run.id.encode() in csv
+    reopened.run()
+    assert test_store.list_runs(case.id) == [run]
+    assert test_store.get_run(case.id, run.id) == original
+    assert test_store.list_activity(case.id) == events
+
+
+def test_switching_runs_and_cases_invalidates_prepared_exports(test_store):
+    app = start()
+    app.radio(key="ui_mode").set_value("Synthetic demo").run()
+    app.button(key="ui_submit").click().run()
+    app.button(key="ui_submit").click().run()
+    case = test_store.list_cases()[0]
+    latest, earlier = test_store.list_runs(case.id)
+    app.selectbox(key=f"history_run_{case.id}").set_value(latest.id).run()
+    next(item for item in app.button if item.label == "Prepare PDF and CSV").click().run()
+    assert app.session_state["ui_prepared_export"][0][:2] == (case.id, latest.id)
+    app.selectbox(key=f"history_run_{case.id}").set_value(earlier.id)
+    next(item for item in app.button if item.label == "Prepare PDF and CSV").click().run()
+    assert not app.exception
+    assert not app.download_button and "ui_prepared_export" not in app.session_state
+    next(item for item in app.button if item.label == "Prepare PDF and CSV").click().run()
+    assert app.session_state["ui_prepared_export"][0][:2] == (case.id, earlier.id)
+    second = test_store.create_case("Other synthetic case")
+    app.run()
+    app.selectbox(key="history_case").set_value(second).run()
+    assert not app.exception
+    assert not app.download_button and "ui_prepared_export" not in app.session_state
+    assert test_store.list_runs(second) == []

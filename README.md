@@ -28,11 +28,19 @@ Choose **History and case details** to reopen or compare saved runs, update the 
 
 History is stored outside the repository at `%LOCALAPPDATA%\Data Pipeline Investigation Assistant\history.sqlite3` on Windows. The database retains UTC timestamps, settings, coverage, exact counts, and masked finding summaries. Original uploads, record keys, and before/after values are omitted. Keep local backups private and re-upload CSVs to run a new comparison. **Reset investigation** clears the active setup and live results while keeping saved history.
 
+## Download investigation exports
+
+In **History and case details**, select the saved run you want to export. Choose **Prepare PDF and CSV**, then download either file. No source CSV upload is needed. The PDF distinguishes the original run timestamp from the report generation time and shows current case details separately from saved observations. Characters outside the PDF font are shown as Unicode escapes.
+
+The CSV contains comparison summary rows with counts and omission totals, masked finding rows with comparison and field identifiers, and a validation row for a run blocked before comparison. **Not calculated**, **Not retained**, and **Not applicable** describe different states. Original record keys and values are omitted. The export cannot say whether an unretained value was empty. A zero is a calculated count.
+
+CSV text is UTF-8 and fields are quoted using standard CSV escaping. Text with a formula-like prefix receives a leading apostrophe for spreadsheet safety. Nonprinting control characters other than tabs and line breaks are shown as Unicode escapes. Inspect the CSV in a text editor or import its identifiers and labels as text to preserve leading zeros. Spreadsheet auto-import can change text, and resaving in a spreadsheet can remove safety escapes. Treat downloaded files as private.
+
 Streamlit binds to localhost with usage statistics disabled.
 
 ## Development status
 
-CSV ingestion, pairwise and ordered checkpoint comparisons, the Streamlit workflow, and local case and run history are implemented. Downloadable reports are pending. Parquet, Excel, and multi-user access remain outside the core MVP.
+CSV ingestion, pairwise and ordered checkpoint comparisons, the Streamlit workflow, and local case and run history are implemented. Masked PDF and CSV exports are available for saved runs. Parquet, Excel, and multi-user access remain outside the core MVP.
 
 The approved stack uses Python, Pandas, Streamlit, SQLite, ReportLab, and pytest. The comparison engine is independent of the UI.
 

@@ -252,6 +252,13 @@ class HistoryStore:
         with self._connect() as db:
             return [Case(**row) for row in db.execute("SELECT * FROM cases ORDER BY updated_at DESC, rowid DESC")]
 
+    def get_case(self, case_id):
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM cases WHERE id = ?", (case_id,)).fetchone()
+        if row is None:
+            raise HistoryError("This case no longer exists.")
+        return Case(**row)
+
     def update_case(self, case_id, status, resolution_notes, corrective_action):
         if status not in CASE_STATUSES:
             raise HistoryError("Choose a supported case status.")

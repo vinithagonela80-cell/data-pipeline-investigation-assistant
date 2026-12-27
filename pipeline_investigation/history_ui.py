@@ -2,10 +2,13 @@
 
 import sqlite3
 
+from reportlab.pdfbase.pdfdoc import PDFError
+from reportlab.platypus.doctemplate import LayoutError
 import streamlit as st
 
 from .guidance_ui import show_guidance
 from .history import CASE_STATUSES, HistoryError
+from .reporting import ExportError, download_names, generate_csv, generate_pdf
 
 
 STORAGE_ERRORS = (OSError, sqlite3.Error, HistoryError)
@@ -54,8 +57,10 @@ def show_history(store, case):
     st.header("Case history")
     st.caption("Saved runs contain masked summaries. Re-upload the original CSVs for a new comparison.")
     if case is None:
+        st.session_state.pop("ui_prepared_export", None)
         st.info("Create or select a case to view its history.")
         return
+    case = store.get_case(case.id)
     st.text(f"Case: {case.name} · {case.id}")
     st.text(f"Created: {case.created_at} UTC")
 
@@ -70,13 +75,17 @@ def show_history(store, case):
                 st.error("Case details could not be saved.")
             else:
                 st.success("Case details saved." if changed else "Case details are already up to date.")
+                if changed:
+                    case = store.get_case(case.id)
 
     runs = {run.id: run for run in store.list_runs(case.id)}
+    events = store.list_activity(case.id)
     if st.session_state.pop("history_deleted", None) == case.id:
         st.success("Saved run deleted.")
     if runs:
         _show_saved_runs(store, case, runs)
     else:
+        st.session_state.pop("ui_prepared_export", None)
         st.info("This case has no saved runs.")
 
     st.subheader("Activity")
@@ -87,7 +96,7 @@ def show_history(store, case):
             "Run": event.run_id or event.detail.get("deleted_run_id"),
             "Details": _activity_detail(event.detail),
         }
-        for event in store.list_activity(case.id)
+        for event in events
     ], hide_index=True)
 
 
@@ -111,6 +120,8 @@ def _show_saved_runs(store, case, runs):
         return f"{run.created_at} · {STATUS_LABELS[run.status]} · {run_id[:8]}"
 
     selected = st.selectbox("Saved run", tuple(runs), format_func=run_label, key=f"history_run_{case.id}")
+    selected_run = store.get_run(case.id, selected)
+    downloads = st.container()
     alternatives = tuple(run_id for run_id in runs if run_id != selected)
     compare = st.selectbox(
         "Compare with another run", (None, *alternatives),
@@ -118,7 +129,7 @@ def _show_saved_runs(store, case, runs):
         key=f"history_compare_{case.id}_{selected}",
     ) if alternatives else None
     if compare:
-        first, second = (store.get_run(case.id, run_id) for run_id in (selected, compare))
+        first, second = selected_run, store.get_run(case.id, compare)
         st.caption(
             "Saved summaries are shown side by side. Original CSVs were not retained, "
             "so input equivalence cannot be verified."
@@ -130,7 +141,10 @@ def _show_saved_runs(store, case, runs):
             with column:
                 _show_run(run)
     else:
-        _show_run(store.get_run(case.id, selected))
+        _show_run(selected_run)
+
+    with downloads:
+        _show_downloads(case, selected_run)
 
     with st.expander("Delete a saved run"):
         confirmed = st.checkbox("Confirm deletion of this saved run", key=f"history_confirm_delete_{selected}")
@@ -140,8 +154,43 @@ def _show_saved_runs(store, case, runs):
             except STORAGE_ERRORS:
                 st.error("The run could not be deleted.")
             else:
+                st.session_state.pop("ui_prepared_export", None)
                 st.session_state["history_deleted"] = case.id
                 st.rerun()
+
+
+def _show_downloads(case, run):
+    signature = (case.id, run.id, case.updated_at)
+    prepared = st.session_state.get("ui_prepared_export")
+    if prepared is not None and prepared[0] != signature:
+        st.session_state.pop("ui_prepared_export")
+        prepared = None
+    st.caption("Exports use the selected saved run and exclude raw record values and snippets.")
+    if st.button("Prepare PDF and CSV", key=f"prepare_export_{case.id}_{run.id}_{case.updated_at}"):
+        st.session_state.pop("ui_prepared_export", None)
+        prepared = None
+        try:
+            pdf = generate_pdf(case, run)
+            csv_data = generate_csv(case, run)
+        except ExportError as exc:
+            st.error(str(exc))
+        except (LayoutError, OSError, PDFError):
+            st.error("Could not prepare the saved investigation exports.")
+        else:
+            prepared = (signature, pdf, csv_data)
+            st.session_state["ui_prepared_export"] = prepared
+
+    if prepared is not None:
+        pdf_name, csv_name = download_names(run.id)
+        pdf_column, csv_column = st.columns(2)
+        pdf_column.download_button(
+            "Download investigation PDF", prepared[1], file_name=pdf_name,
+            mime="application/pdf", on_click="ignore",
+        )
+        csv_column.download_button(
+            "Download findings CSV", prepared[2], file_name=csv_name,
+            mime="text/csv", on_click="ignore",
+        )
 
 
 def _recorded_differences(first, second):
