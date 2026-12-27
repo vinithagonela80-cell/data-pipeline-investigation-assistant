@@ -1,49 +1,57 @@
 # Data Pipeline Debugging & Investigation Assistant
 
-A local-first Python application for data engineers investigating ETL or ELT pipelines that ran successfully but produced unexpected data.
+A successful ETL or ELT job can still produce unexpected data. This local application helps data engineers, pipeline operators, and QA analysts compare CSV extracts from successive pipeline stages, locate the first observed difference, and document what to check next.
 
-Compare ordered CSV checkpoints, identify where a difference was first observed, and inspect the records and columns that changed. The engineer determines whether an observed difference is expected.
+## What the MVP does
 
-## Run locally
+- Compare two to eight named, ordered CSV checkpoints by a single or composite business key.
+- Flag blank or duplicate keys and schema changes. Confirm comparable fields explicitly and map renamed columns one-to-one.
+- Inspect missing, additional, changed, and unchanged records, with bounded live examples and separate adjacent and source-to-final coverage.
+- Review evidence-based hypotheses and optional session-only SQL or PySpark text indicators.
+- Keep cases, activity and masked run summaries in local SQLite. Reopen and compare saved runs or download masked PDF and CSV reports.
 
-From the project folder, with the approved requirements installed in `.venv`:
+Streamlit handles the interface. An independent Python and Pandas engine validates and compares checkpoints. SQLite stores masked evidence, and ReportLab renders PDF exports. [Architecture and data handling](docs/architecture.md)
+
+## Windows setup
+
+The verified environment uses Python **3.14.11**, Pandas **3.1.2**, Streamlit **1.69.0**, ReportLab **5.2.0**, and pytest **9.2.0**. SQLite comes from Python's **sqlite3** standard-library module. Install Git and the verified Python version before starting. Run these commands in PowerShell from a directory where you want the clone.
+
+```powershell
+git clone https://github.com/vinithagonela80-cell/data-pipeline-investigation-assistant.git
+Set-Location data-pipeline-investigation-assistant
+python --version
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --index-url https://pypi.org/simple -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m pip check
+```
+
+Check that **python --version** reports Python 3.14.11 before creating the environment. If it selects another version, put Python 3.14.11 on your PATH or invoke that interpreter directly with **-m venv .venv**. The development manifest includes the runtime requirements and pytest. For an application-only environment, install [requirements.txt](requirements.txt) instead.
+
+Start the application from the repository root.
 
 ```powershell
 .\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 
-Open [http://127.0.0.1:8501](http://127.0.0.1:8501). Create or select a case in the sidebar, select **Synthetic demo**, then click **Run investigation**. The first observed record difference is at **After Join → After Transformation**. For your own CSVs, assign checkpoint names and positions, choose a business key, and use the transition settings to map renamed columns. Review schema differences before approving a comparison. Replacing an upload or changing the order, keys, or mappings clears earlier approvals and results.
+Open [http://127.0.0.1:8501](http://127.0.0.1:8501) on the same computer. This loopback address serves the local process. If the port is occupied, rerun the command with **--server.port 8502** and open that port instead. Stop the process with **Ctrl+C**.
 
-In results, each key component has its own column. Quoted text preserves leading zeros and whitespace. Empty value marks an empty CSV field, and Not applicable marks a field that does not apply to that finding.
+Run the tests from the repository root using the development dependencies.
 
-## Investigation guidance
+```powershell
+.\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider
+```
 
-After running an investigation, open the guidance for an affected transition. Observed counts, possible explanations, and recommended checks appear separately. When record coverage is limited, review the coverage guidance before drawing conclusions. Empty-field change counts describe retained details.
+## Quick start with synthetic orders
 
-Optional SQL or PySpark snippets accept up to 8,000 characters per transition. The app recognizes common operation tokens as text. It does not run snippets or verify their syntax or behavior. Snippets and indicators are session-only. Changing a snippet's language or approving the associated schema clears that snippet. To reopen previously saved guidance, choose **History and case details**, select a saved run, and look for **Saved investigation guidance** above the saved comparison tables. The first transition with guidance opens by default. Earlier runs display a notice if guidance was not saved.
+1. In the sidebar, enter **Synthetic orders** as the **New case name** and select **Create case**.
+2. In **Investigation**, select **Synthetic demo**. Keep **order_id** as the default key and select **Run investigation**.
+3. Open **Transition 2**. **After Join → After Transformation** is the first observed record-level divergence, with **1 missing, 1 additional, 2 changed, and 3 unchanged**. The source-to-final summary has the same counts.
+4. Open **History and case details**, select the saved run, and use **Prepare PDF and CSV** to make its download buttons available.
 
-## Local history
+The [user guide](docs/user-guide.md) walks through manual uploads, the inventory scenario, schema approval, and authorized Databricks extracts. [Verification and benchmark results](docs/verification.md) provide all expected counts and the evidence for each [approved requirement](docs/requirements.md).
 
-Choose **History and case details** to reopen or compare saved runs, update the case status, or record resolution notes and corrective actions. Use non-sensitive case names and notes. A run or schema approval saves a new attempt under the active case. For invalid CSVs, use **Record blocked attempt** to preserve the validation message. Use the deletion confirmation to remove a selected run. The activity list keeps its run ID and decision events without retaining the deleted result. Saved run comparison shows differences in recorded settings and coverage. Matching metadata cannot verify equivalent source data. A count marked **Not calculated** was unavailable.
+## Limits and future enhancements
 
-History is stored outside the repository at `%LOCALAPPDATA%\Data Pipeline Investigation Assistant\history.sqlite3` on Windows. The database retains UTC timestamps, settings, coverage, exact counts, and masked finding summaries. Original uploads, record keys, and before/after values are omitted. Keep local backups private and re-upload CSVs to run a new comparison. **Reset investigation** clears the active setup and live results while keeping saved history.
+Input is UTF-8 CSV. Comparisons use exact text, so leading zeros, case, whitespace, and formatting can affect results. Guidance offers hypotheses for an engineer to verify. The app runs as a single-user localhost workflow with unencrypted local SQLite history. Use non-sensitive labels and notes. [Privacy, retention, and configured limits](docs/architecture.md#privacy-and-retention)
 
-## Download investigation exports
-
-In **History and case details**, select the saved run you want to export. Choose **Prepare PDF and CSV**, then download either file. No source CSV upload is needed. The PDF distinguishes the original run timestamp from the report generation time and shows current case details separately from saved observations. Characters outside the PDF font are shown as Unicode escapes.
-
-The CSV contains comparison summary rows with counts and omission totals, masked finding rows with comparison and field identifiers, and a validation row for a run blocked before comparison. **Not calculated**, **Not retained**, and **Not applicable** describe different states. Original record keys and values are omitted. The export cannot say whether an unretained value was empty. A zero is a calculated count.
-
-CSV text is UTF-8 and fields are quoted using standard CSV escaping. Text with a formula-like prefix receives a leading apostrophe for spreadsheet safety. Nonprinting control characters other than tabs and line breaks are shown as Unicode escapes. Inspect the CSV in a text editor or import its identifiers and labels as text to preserve leading zeros. Spreadsheet auto-import can change text, and resaving in a spreadsheet can remove safety escapes. Treat downloaded files as private.
-
-Streamlit binds to localhost with usage statistics disabled.
-
-## Development status
-
-CSV ingestion, pairwise and ordered checkpoint comparisons, the Streamlit workflow, and local case and run history are implemented. Masked PDF and CSV exports are available for saved runs. Parquet, Excel, and multi-user access remain outside the core MVP.
-
-The approved stack uses Python, Pandas, Streamlit, SQLite, ReportLab, and pytest. The comparison engine is independent of the UI.
-
-- [Approved requirements](docs/requirements.md)
-- [Proposed architecture](docs/architecture.md)
-- [Development instructions](AGENTS.md)
+Configured input guards are separate from demonstrated laptop capacity. Parquet and Excel input, multi-user access, direct Databricks or Snowflake connectivity, and advanced code analysis are outside the MVP. Parquet, Excel, and advanced analysis are possible future enhancements. An optional Spark demonstration would require a separate environment and verification.
