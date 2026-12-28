@@ -41,6 +41,12 @@ Run the tests from the repository root using the development dependencies.
 .\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider
 ```
 
+## Continuous integration
+
+The **Windows tests** workflow runs on pushes to **main**, pull requests targeting **main**, and manual dispatch. It sets up Python 3.14.11, installs the development requirements, checks dependency consistency, and runs the full pytest suite. Tests use synthetic fixtures and temporary databases.
+
+Once the workflow is published, open the repository's **Actions** tab, select **Windows tests**, and open a run to view its result and step logs. From the workflow page, users with the required repository access can select **Run workflow** for a manual run. [Workflow configuration](.github/workflows/tests.yml)
+
 ## Quick start with synthetic orders
 
 1. In the sidebar, enter **Synthetic orders** as the **New case name** and select **Create case**.
